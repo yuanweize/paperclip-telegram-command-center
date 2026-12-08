@@ -18,8 +18,10 @@ const PAGE_SIZE = 25;
 
 export function pendingRoute(runtime: Runtime | null): Route | null {
   if (!runtime || runtime.config.notifyOnPendingInteractions !== true) return null;
-  const raw = runtime.config.approvalsTopicId;
-  if (raw && !/^[1-9]\d*$/.test(raw)) return null;
+  const configuredTopic = runtime.config.approvalsTopicId;
+  if (typeof configuredTopic !== "string") return null;
+  const raw = configuredTopic.trim();
+  if (raw && !/^\d+$/.test(raw)) return null;
   const route = { enabled: true, companyId: runtime.companyId, chatId: runtime.config.approvalsChatId,
     topicId: raw ? Number(raw) : undefined, publicUrl: runtime.publicUrl };
   return isRoute(route) ? route : null;
@@ -41,7 +43,7 @@ export function preparePendingInteraction(route: Route, issue: IssueRef, interac
   };
 }
 
-export function createPendingInteractionNotifier(ctx: Pick<PluginContext, "issues" | "state" | "http" | "logger">, runtime: () => Runtime | null) {
+export function createPendingInteractionNotifier(ctx: Pick<PluginContext, "issues" | "state" | "http" | "logger" | "metrics">, runtime: () => Runtime | null) {
   const scope = (key: string) => ({ scopeKind: "company" as const, scopeId: key.split(":")[0]!, namespace: "pending-interaction-notices", stateKey: key });
   const dispatcher = createDispatcher({
     read: key => ctx.state.get(scope(key)),
@@ -50,15 +52,20 @@ export function createPendingInteractionNotifier(ctx: Pick<PluginContext, "issue
       const current = runtime(), route = pendingRoute(current);
       if (!current || !route || route.companyId !== notice.key.split(":")[0] ||
           route.chatId !== notice.chatId || route.topicId !== notice.topicId ||
-          new URL(notice.link).origin !== new URL(route.publicUrl).origin) return null;
+          new URL(notice.link).origin !== new URL(route.publicUrl).origin) return "not-attempted";
       const [, , , issueId, interactionId] = notice.key.split(":");
-      const issue = await ctx.issues.get(issueId!, route.companyId);
-      if (!issue) return null;
-      const interactions = await ctx.issues.listInteractions(issueId!, route.companyId);
-      const interaction = interactions.find(item => item.id === interactionId);
-      const latest = interaction && preparePendingInteraction(route, issue, interaction);
-      if (!latest || latest.key !== notice.key) return null;
-      if (runtime() !== current) return null;
+      let latest: Notice | null | undefined;
+      try {
+        const issue = await ctx.issues.get(issueId!, route.companyId);
+        if (!issue) return "not-attempted";
+        const interactions = await ctx.issues.listInteractions(issueId!, route.companyId);
+        const interaction = interactions.find(item => item.id === interactionId);
+        latest = interaction && preparePendingInteraction(route, issue, interaction);
+      } catch {
+        ctx.logger.warn("Pending interaction pre-send validation failed");
+        return "not-attempted";
+      }
+      if (!latest || latest.key !== notice.key || runtime() !== current) return "not-attempted";
       return sendMessage(ctx as PluginContext, current.token, notice.chatId, latest.text, {
         messageThreadId: latest.topicId, inlineKeyboard: [[{ text: "Review in Paperclip", url: latest.link }]],
       });

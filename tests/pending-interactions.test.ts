@@ -22,14 +22,14 @@ function fixture() {
   const list = vi.fn(async ({status}: {status:string}) => status === "in_review" ? [issue] : []);
   const fetch = vi.fn(async () => new Response(JSON.stringify({ok:true,result:{message_id:123}})));
   const ctx = {
-    issues: {get,listInteractions,list}, http:{fetch},
+    issues: {get,listInteractions,list}, http:{fetch}, metrics:{write:vi.fn().mockResolvedValue(undefined)},
     state: {
       get: vi.fn(async ({scopeId,namespace,stateKey}: {scopeId:string;namespace:string;stateKey:string})=>values.get(scopeId+namespace+stateKey)??null),
       set: vi.fn(async ({scopeId,namespace,stateKey}: {scopeId:string;namespace:string;stateKey:string}, v:unknown)=>{values.set(scopeId+namespace+stateKey,v)}),
     },
     logger:{warn:vi.fn(),error:vi.fn(),info:vi.fn(),debug:vi.fn()},
   };
-  return { ctx:ctx as unknown as PluginContext, fetch, list, get, values, setInteractions:(v:typeof interactions)=>{interactions=v} };
+  return { ctx:ctx as unknown as PluginContext, fetch, list, get, listInteractions, values, setInteractions:(v:typeof interactions)=>{interactions=v} };
 }
 
 describe("pending human interaction notifications", () => {
@@ -44,6 +44,7 @@ describe("pending human interaction notifications", () => {
     for(const patch of [{notifyOnPendingInteractions:false},{approvalsChatId:""},{approvalsChatId:"123"},{approvalsTopicId:"oops"},{approvalsTopicId:"0"}])
       expect(pendingRoute({...rt,config:{...config,...patch}})).toBeNull();
     expect(pendingRoute({...rt, publicUrl:"http://example.invalid"})).toBeNull();
+    for (const topic of ["007"," 7 ","7"]) expect(pendingRoute({...rt,config:{...config,approvalsTopicId:topic}})?.topicId).toBe(7);
   });
   it("suppresses foreign, hidden, settled, dismissed, and agent-only requests", () => {
     expect(preparePendingInteraction(route,{...issue,hiddenAt:new Date()},first)).toBeNull();
@@ -55,12 +56,33 @@ describe("pending human interaction notifications", () => {
     const worker=createPendingInteractionNotifier(f.ctx,()=>rt);
     await Promise.all([worker.onEvent(event), worker.onEvent(event)]);
     expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect([...f.values.values()]).toEqual([{phase:"published",messageId:123}]);
     f.setInteractions([first,second]);
     await worker.onEvent(event);
     expect(f.fetch).toHaveBeenCalledTimes(2);
     await createPendingInteractionNotifier(f.ctx,()=>rt).scan();
     expect(f.fetch).toHaveBeenCalledTimes(2);
     expect(f.values.size).toBe(2);
+    expect([...f.values.values()]).toEqual([{phase:"published",messageId:123},{phase:"published",messageId:123}]);
+  });
+  it("retries after runtime replacement before the HTTP request starts", async () => {
+    const f=fixture();
+    let current=rt;
+    f.listInteractions.mockImplementationOnce(async()=>[first]).mockImplementationOnce(async()=>{current={...rt};return [first]});
+    const worker=createPendingInteractionNotifier(f.ctx,()=>current);
+    await worker.onEvent(event);
+    expect(f.fetch).not.toHaveBeenCalled();
+    expect([...f.values.values()]).toEqual([{phase:"not-attempted"}]);
+    await createPendingInteractionNotifier(f.ctx,()=>current).onEvent(event);
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect([...f.values.values()]).toEqual([{phase:"published",messageId:123}]);
+  });
+  it("preserves confirmed delivery if metrics are unavailable", async () => {
+    const f=fixture();
+    vi.mocked(f.ctx.metrics.write).mockRejectedValue(new Error("metrics unavailable"));
+    await createPendingInteractionNotifier(f.ctx,()=>rt).onEvent(event);
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect([...f.values.values()]).toEqual([{phase:"published",messageId:123}]);
   });
   it("reconciles existing requests with a bounded company scan and ignores foreign events", async () => {
     const f=fixture();

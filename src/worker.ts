@@ -689,8 +689,11 @@ async function pollUpdates(ctx: PluginContext): Promise<void> {
       };
 
       if (data.ok && data.result) {
-        if (runtime?.config.notificationOnly) continue;
+        const canHandle = () => pollingActive && runtime === rt && !rt.config.notificationOnly &&
+          (rt.config.enableCommands || rt.config.enableInbound) && validateTelegramAllowlists(rt.config).length === 0;
+        if (!canHandle()) continue;
         lastUpdateId = await processTelegramUpdateBatch({
+          canHandle,
           updates: data.result,
           lastUpdateId,
           handleUpdate: (update) => handleUpdate(ctx, rt.token, rt.config, update, rt.baseUrl, rt.publicUrl, undefined, [...deliveredCompanyIds]),

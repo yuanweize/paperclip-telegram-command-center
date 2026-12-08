@@ -36,18 +36,20 @@ export function prepareReview(route: Route, event: Event, snapshot: Snapshot | n
   };
 }
 export type Notice = NonNullable<ReturnType<typeof prepareReview>>;
-export type Delivery = {phase:"sending"|"published"|"uncertain"; messageId?:number};
-export type DeliveryIO = {read:(key:string)=>Promise<unknown>; write:(key:string,value:Delivery)=>Promise<void>; send:(notice:Notice)=>Promise<number|null>};
+export type Delivery = {phase:"sending"|"published"|"uncertain"|"not-attempted"; messageId?:number};
+export type DeliveryIO = {read:(key:string)=>Promise<unknown>; write:(key:string,value:Delivery)=>Promise<void>; send:(notice:Notice)=>Promise<number|null|"not-attempted">};
 export function createDispatcher(io: DeliveryIO) {
   // Serialization within one worker. Persistent sending claim survives restart.
   // Multi-worker lease is a deployment gate; do not run multiple dispatchers on the same route.
   let tail: Promise<unknown> = Promise.resolve();
-  return (notice: Notice): Promise<"duplicate"|"published"|"uncertain"> => {
+  return (notice: Notice): Promise<"duplicate"|"published"|"uncertain"|"not-attempted"> => {
     const next = tail.then(async () => {
-      if (await io.read(notice.key) !== null) return "duplicate" as const;
+      const stored = await io.read(notice.key);
+      if (stored !== null && !(typeof stored === "object" && (stored as Delivery).phase === "not-attempted")) return "duplicate" as const;
       await io.write(notice.key,{phase:"sending"});
-      let id: number|null;
+      let id: number|null|"not-attempted";
       try { id=await io.send(notice); } catch { id=null; }
+      if (id === "not-attempted") { await io.write(notice.key,{phase:"not-attempted"}); return "not-attempted" as const; }
       if (!Number.isSafeInteger(id) || id! <= 0) { await io.write(notice.key,{phase:"uncertain"}); return "uncertain" as const; }
       await io.write(notice.key,{phase:"published",messageId:id!});
       return "published" as const;
