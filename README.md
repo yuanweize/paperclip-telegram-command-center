@@ -6,7 +6,7 @@
 
 An independent, unofficial Telegram command and notification extension for [Paperclip](https://github.com/paperclipai/paperclip). Based on [Matt Van Horn's original plugin](https://github.com/mvanhorn/paperclip-plugin-telegram), with its MIT license, attribution, and Git history preserved.
 
-> **Beta / development preview.** Tested with Paperclip 2026.1202.0 SDK dependencies. Live-host acceptance is pending. Do not rely on this preview for unattended financial or legal approvals. Pending human-decision notifications are opt-in. The live-host acceptance of the new feature is pending.
+> **Beta / development preview.** Requires Paperclip 2026.1207.0 or later: earlier hosts applied the issue-list offset twice and could silently miss pending requests after the first page. Tested with Paperclip 2026.1207.0 SDK dependencies. Live-host acceptance is pending. Do not rely on this preview for unattended financial or legal approvals. Pending human-decision notifications are opt-in. The live-host acceptance of the new feature is pending.
 
 ## Quick start
 

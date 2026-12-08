@@ -4,6 +4,7 @@ import { PLUGIN_ID, PLUGIN_VERSION } from "./constants.js";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
+  minimumHostVersion: "2026.1207.0",
   version: PLUGIN_VERSION,
   displayName: "Telegram Command Center",
   description:
