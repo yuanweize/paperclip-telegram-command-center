@@ -81,6 +81,7 @@ function makeCtx(opts: {
       get: vi.fn().mockResolvedValue(null),
       list: vi.fn().mockResolvedValue([]),
       listComments: vi.fn().mockResolvedValue([]),
+      listInteractions: vi.fn().mockResolvedValue([]),
     },
   } as unknown as PluginContext;
 
@@ -471,18 +472,61 @@ describe("worker deliveries-only bootstrap", () => {
     });
     await vi.advanceTimersByTimeAsync(0);
 
-    // Handled exactly once -- not dropped, not double-processed -- and the
-    // offset it carries is persisted exactly once.
-    expect(sentMessages).toHaveLength(1);
-    expect(ctx.state.set).toHaveBeenCalledTimes(1);
-    expect(ctx.state.set).toHaveBeenCalledWith(
-      expect.objectContaining({ stateKey: "telegram-last-update-id" }),
-      5,
-    );
+    // An update fetched by a superseded runtime must not execute a command
+    // or advance the offset. The next poll uses the new runtime.
+    expect(sentMessages).toHaveLength(0);
+    expect(ctx.state.set).not.toHaveBeenCalled();
 
     // The next tick is the first to read the rotated token -- confirming the
     // rotation was deferred to the next iteration, not lost.
     expect(fetchUrls).toHaveLength(2);
     expect(fetchUrls[1]).toContain("bot-token-b");
+  });
+});
+
+describe("notification-only isolation", () => {
+  it("does not start a poller or allow inherited tools, actions and ACP output", async () => {
+    const { plugin } = await import("../src/worker.js");
+    const config = { telegramBotTokenRef: "ref-a", notificationOnly: true,
+      notifyOnPendingInteractions: true, approvalsChatId: "-1001234567890",
+      paperclipPublicUrl: "https://example.invalid", notifyOnIssueCreated: true };
+    const {ctx, registered} = makeCtx({companies: [{id:"company-a"}],
+      configByCompany: {"company-a":config}, resolveSecret: async () => "fixture-token"});
+    await plugin.definition.setup(ctx);
+    await plugin.definition.onConfigChanged!(config);
+    expect(ctx.http.fetch).not.toHaveBeenCalled();
+    expect(ctx.state.get).not.toHaveBeenCalled();
+    await emit(registered, "issue.created", issueCreatedEvent("company-a"));
+    await emit(registered, "plugin.paperclip-plugin-acp.output", {companyId:"company-a", payload:{}});
+    for (const [name, , callback] of vi.mocked(ctx.tools.register).mock.calls) {
+      expect(await (callback as any)({}, {companyId:"company-b", agentId:"agent-b"})).toHaveProperty("error");
+    }
+    for (const [name, callback] of vi.mocked(ctx.actions.register).mock.calls) {
+      expect(await (callback as any)({companyId:"company-b",chatId:"unapproved"})).toHaveProperty("error");
+    }
+    expect(sentMessages).toEqual([]);
+    expect(ctx.state.set).not.toHaveBeenCalled();
+    expect(ctx.http.fetch).not.toHaveBeenCalled();
+  });
+  it("delivers a pending human request through notification-only worker setup", async () => {
+    const {plugin}=await import("../src/worker.js");
+    const companyId="11111111-1111-4111-8111-111111111111";
+    const issueId="22222222-2222-4222-8222-222222222222";
+    const config={telegramBotTokenRef:"ref-a",notificationOnly:true,notifyOnPendingInteractions:true,
+      approvalsChatId:"-1001234567890",approvalsTopicId:"7",paperclipPublicUrl:"https://example.invalid"};
+    const {ctx,registered}=makeCtx({companies:[{id:companyId}],configByCompany:{[companyId]:config},resolveSecret:async()=>"fixture-token"});
+    vi.mocked(ctx.issues.get).mockResolvedValue({id:issueId,companyId,identifier:"TEST-1"} as any);
+    vi.mocked(ctx.issues.listInteractions).mockResolvedValue([{id:"33333333-3333-4333-8333-333333333333",companyId,issueId,kind:"request_confirmation",status:"pending",effectiveResolverPolicy:"human_only"}] as any);
+    await plugin.definition.setup(ctx);
+    await plugin.definition.onConfigChanged!(config);
+    await emit(registered,"issue.updated",{eventType:"issue.updated",companyId,entityId:issueId,payload:{}});
+    expect(sentMessages).toHaveLength(1);
+    expect(sentMessages[0]?.chatId).toBe(config.approvalsChatId);
+    expect(ctx.state.set).toHaveBeenCalledWith(expect.objectContaining({namespace:"pending-interaction-notices"}),{phase:"published",messageId:1});
+  });
+  it("rejects mutually incompatible inbound config", async () => {
+    const { plugin } = await import("../src/worker.js");
+    expect(await plugin.definition.onValidateConfig!({notificationOnly:true,enableInbound:true})).toHaveProperty("ok",false);
+    expect(await plugin.definition.onValidateConfig!({notificationOnly:true,enableCommands:true})).toHaveProperty("ok",false);
   });
 });

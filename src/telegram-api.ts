@@ -26,6 +26,12 @@ export async function sendMessage(
   text: string,
   options: SendMessageOptions = {},
 ): Promise<number | null> {
+  // Metrics are observational; an unavailable metrics service must not
+  // turn a confirmed Telegram delivery into an ambiguous result.
+  const recordMetric = async (name: string) => {
+    try { await ctx.metrics.write(name, 1); }
+    catch { ctx.logger.warn("Telegram send metric unavailable"); }
+  };
   const body: Record<string, unknown> = {
     chat_id: chatId,
     text,
@@ -75,15 +81,15 @@ export async function sendMessage(
           });
         }
         ctx.logger.error("Telegram sendMessage failed", { error: data.description });
-        await ctx.metrics.write(METRIC_NAMES.failed, 1);
+        await recordMetric(METRIC_NAMES.failed);
         return null;
       }
 
-      await ctx.metrics.write(METRIC_NAMES.sent, 1);
+      await recordMetric(METRIC_NAMES.sent);
       return data.result?.message_id ?? null;
     } catch (err) {
       ctx.logger.error("Telegram API error", { error: String(err) });
-      await ctx.metrics.write(METRIC_NAMES.failed, 1);
+      await recordMetric(METRIC_NAMES.failed);
       return null;
     }
   }

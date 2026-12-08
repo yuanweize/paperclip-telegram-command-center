@@ -1,5 +1,5 @@
 export const PLUGIN_ID = "paperclip-telegram-command-center";
-export const PLUGIN_VERSION = "0.9.0-beta.1";
+export const PLUGIN_VERSION = "0.9.0-beta.2";
 export const MAX_AGENTS_PER_THREAD = 5;
 
 export const DEFAULT_CONFIG = {
@@ -19,6 +19,9 @@ export const DEFAULT_CONFIG = {
   notifyOnIssueAssigned: false,
   onlyNotifyIfAssignedTo: "",
   notifyOnApprovalCreated: true,
+  notifyOnPendingInteractions: false,
+  // Fixed-destination, company-scoped pending-decision notifications only.
+  notificationOnly: false,
   onlyNotifyBoardApprovals: false,
   notifyOnAgentError: true,
   notifyOnAgentRunStarted: false,

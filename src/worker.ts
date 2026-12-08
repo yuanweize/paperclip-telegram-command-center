@@ -55,6 +55,7 @@ import type { EscalationEvent } from "./escalation.js";
 import { isTelegramUpdateAllowed, validateTelegramAllowlists } from "./allowlist.js";
 import { normalizeSecretRef, validateSecretRefFields } from "./secret-ref-validation.js";
 import { shouldNotifyApproval } from "./approval-routing.js";
+import { createPendingInteractionNotifier } from "./notifications/pending-interactions.js";
 import { isWorking } from "./agent-status.js";
 import { buildPaperclipAuthHeaders, fetchPaperclipApi } from "./paperclip-api.js";
 import { str } from "./coerce.js";
@@ -77,6 +78,8 @@ type TelegramConfig = {
   notifyOnIssueAssigned: boolean;
   onlyNotifyIfAssignedTo: string;
   notifyOnApprovalCreated: boolean;
+  notifyOnPendingInteractions: boolean;
+  notificationOnly?: boolean;
   onlyNotifyBoardApprovals: boolean;
   notifyOnAgentError: boolean;
   notifyOnAgentRunStarted: boolean;
@@ -470,6 +473,9 @@ function claimOwnership(ctx: PluginContext, companyId: string, config: unknown):
     return true;
   }
 
+  // Fixed-destination notifications must never move to a different company.
+  if (runtime?.config.notificationOnly || (isRecord(config) && config.notificationOnly === true)) return false;
+
   if (ownerConfigJson !== null && ownerConfigJson === configJson) {
     ctx.logger.info(
       `Telegram plugin owner advancing from company ${ownerCompanyId} to ${companyId}: identical configuration`,
@@ -509,7 +515,7 @@ function queueBootstrap<T>(work: () => Promise<T>): Promise<T> {
  * itself — only `onConfigChanged` does that (see "Runtime state" above).
  */
 function ensureRuntime(): TelegramRuntime | null {
-  return runtime;
+  return runtime?.config.notificationOnly ? null : runtime;
 }
 
 /**
@@ -609,13 +615,14 @@ async function bootstrapRuntime(
   );
   if (!token) {
     ctx.logger.warn("Telegram plugin runtime disabled because bot token could not be resolved", { companyId });
+    if (config.notificationOnly || runtime?.config.notificationOnly) runtime = null;
     return runtime;
   }
 
   runtime = { companyId, config, token, baseUrl, publicUrl };
 
   // --- Register bot commands with Telegram ---
-  if (config.enableCommands && validateTelegramAllowlists(config).length === 0) {
+  if (!config.notificationOnly && config.enableCommands && validateTelegramAllowlists(config).length === 0) {
     const allCommands = [
       ...BOT_COMMANDS,
       { command: "commands", description: "Manage custom workflow commands" },
@@ -635,7 +642,7 @@ async function bootstrapRuntime(
       });
   }
 
-  if (!pollingActive) {
+  if (!config.notificationOnly && (config.enableCommands || config.enableInbound) && !pollingActive) {
     pollingActive = true;
     // Capture at module load, not here: this callback belongs to a short-lived
     // host invocation. The polling descendants must make proactive RPC calls.
@@ -664,7 +671,7 @@ async function pollUpdates(ctx: PluginContext): Promise<void> {
   let lastUpdateId = await getPersistedTelegramUpdateOffset(ctx);
   while (pollingActive) {
     const rt = runtime;
-    if (!rt || !(rt.config.enableCommands || rt.config.enableInbound) || validateTelegramAllowlists(rt.config).length > 0) {
+    if (!rt || rt.config.notificationOnly || !(rt.config.enableCommands || rt.config.enableInbound) || validateTelegramAllowlists(rt.config).length > 0) {
       await new Promise((r) => setTimeout(r, 2000));
       continue;
     }
@@ -682,7 +689,11 @@ async function pollUpdates(ctx: PluginContext): Promise<void> {
       };
 
       if (data.ok && data.result) {
+        const canHandle = () => pollingActive && runtime === rt && !rt.config.notificationOnly &&
+          (rt.config.enableCommands || rt.config.enableInbound) && validateTelegramAllowlists(rt.config).length === 0;
+        if (!canHandle()) continue;
         lastUpdateId = await processTelegramUpdateBatch({
+          canHandle,
           updates: data.result,
           lastUpdateId,
           handleUpdate: (update) => handleUpdate(ctx, rt.token, rt.config, update, rt.baseUrl, rt.publicUrl, undefined, [...deliveredCompanyIds]),
@@ -827,6 +838,7 @@ export const plugin = definePlugin({
     ctx.data.register("board-access.read", async () => getBoardAccessRegistration(await loadBoardAccessState(ctx)));
 
     ctx.actions.register("board-access.update", async (params) => {
+      if (runtime?.config.notificationOnly) return { error: "Board access is disabled in notification-only mode" };
       const record = isRecord(params) ? params : {};
       const paperclipBoardApiTokenRef = asNonEmptyString(record.paperclipBoardApiTokenRef);
       const identity = asNonEmptyString(record.identity);
@@ -846,9 +858,14 @@ export const plugin = definePlugin({
     });
 
     // --- Phase 2: ACP output listener (cross-plugin events) ---
-    setupAcpOutputListener(ctx, () => runtime?.token ?? null);
+    setupAcpOutputListener(ctx, () => ensureRuntime()?.token ?? null);
 
     // --- Event subscriptions ---
+
+    const pendingInteractions = createPendingInteractionNotifier(ctx, () => runtime);
+    ctx.events.on("issue.updated", pendingInteractions.onEvent);
+    ctx.events.on("approval.created", pendingInteractions.onEvent);
+    ctx.jobs.register("check-pending-interactions", pendingInteractions.scan);
 
     ctx.events.on("issue.created", async (event: PluginEvent) => {
       const rt = ensureRuntime();
@@ -1034,6 +1051,7 @@ export const plugin = definePlugin({
     });
 
     ctx.actions.register("set-chat", async (params) => {
+      if (runtime?.config.notificationOnly) return { error: "Chat overrides are disabled in notification-only mode" };
       const companyId = String(params.companyId);
       const chatId = String(params.chatId);
       await ctx.state.set(
@@ -1350,6 +1368,7 @@ export const plugin = definePlugin({
         required: ["chatId"],
       },
     }, async (params: unknown, runCtx) => {
+      if (!ensureRuntime()) return { error: "Watch registration is not enabled" };
       return handleRegisterWatch(ctx, params as Record<string, unknown>, runCtx.companyId);
     });
 
@@ -1419,6 +1438,9 @@ export const plugin = definePlugin({
   },
 
   async onValidateConfig(config) {
+    if (config.notificationOnly === true && (config.enableCommands === true || config.enableInbound === true)) {
+      return { ok: false, errors: ["Notification-only mode cannot enable inbound polling or commands"] };
+    }
     const secretRefErrors = validateSecretRefFields(config);
     if (secretRefErrors.length > 0) {
       return { ok: false, errors: secretRefErrors };
@@ -1449,7 +1471,7 @@ export async function handleUpdate(
   boardApiToken?: string,
   connectCompanyIds?: readonly string[],
 ): Promise<void> {
-  if (!(config.enableCommands || config.enableInbound) || !isTelegramUpdateAllowed(config, update)) {
+  if (config.notificationOnly || !(config.enableCommands || config.enableInbound) || !isTelegramUpdateAllowed(config, update)) {
     const fromId = update.message?.from?.id ?? update.callback_query?.from.id;
     const chatId = update.message?.chat.id ?? update.callback_query?.message?.chat.id;
     ctx.logger.warn("Blocked unauthorized Telegram update", {

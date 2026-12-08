@@ -6,7 +6,7 @@
 
 An independent, unofficial Telegram command and notification extension for [Paperclip](https://github.com/paperclipai/paperclip). Based on [Matt Van Horn's original plugin](https://github.com/mvanhorn/paperclip-plugin-telegram), with its MIT license, attribution, and Git history preserved.
 
-> **Beta / development preview.** Tested with Paperclip 2026.1202.0 SDK dependencies. Live-host acceptance is pending. Do not rely on this preview for unattended financial or legal approvals. The new review notification module is not wired to live events yet.
+> **Beta / development preview.** Requires Paperclip 2026.1207.0 or later: earlier hosts applied the issue-list offset twice and could silently miss pending requests after the first page. Tested with Paperclip 2026.1207.0 SDK dependencies. Live-host acceptance is pending. Do not rely on this preview for unattended financial or legal approvals. Pending human-decision notifications are opt-in. The live-host acceptance of the new feature is pending.
 
 ## Quick start
 
@@ -34,7 +34,7 @@ Check the target before installing. The plugin identifier is `paperclip-telegram
 - Explicit user allowlisting and default-off inbound/command modes.
 - Compatibility with structured invocation-scope errors and pinned secret references.
 - Independent package/plugin identity; current SDK and test dependencies.
-- Experimental review-notification core with deduplication (not enabled in the worker).
+- Opt-in pending human-decision notifications: event-triggered reconciliation plus a bounded two-minute scan using the official interaction-read SDK. A separate notice is sent for each interaction, even when the issue status stays unchanged. Configure an explicit private supergroup Approvals destination and HTTPS public URL. No approval is performed by this feature. Single-worker deployment only; uncertain deliveries are held for manual review.
 
 ## Releases and development
 

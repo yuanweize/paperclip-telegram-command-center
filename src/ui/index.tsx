@@ -68,6 +68,7 @@ type TelegramRoutingConfig = {
   approvalsChatId: string;
   approvalsTopicId: string;
   notifyOnApprovalCreated: boolean;
+  notifyOnPendingInteractions: boolean;
   onlyNotifyBoardApprovals: boolean;
   errorsChatId: string;
   errorsTopicId: string;
@@ -134,6 +135,7 @@ const DEFAULT_ROUTING_CONFIG: TelegramRoutingConfig = {
   approvalsChatId: "",
   approvalsTopicId: "",
   notifyOnApprovalCreated: true,
+  notifyOnPendingInteractions: false,
   onlyNotifyBoardApprovals: false,
   errorsChatId: "",
   errorsTopicId: "",
@@ -264,6 +266,7 @@ function extractRoutingConfig(config: Record<string, unknown>): TelegramRoutingC
       config.notifyOnApprovalCreated,
       DEFAULT_ROUTING_CONFIG.notifyOnApprovalCreated,
     ),
+    notifyOnPendingInteractions: asBoolean(config.notifyOnPendingInteractions, false),
     onlyNotifyBoardApprovals: asBoolean(
       config.onlyNotifyBoardApprovals,
       DEFAULT_ROUTING_CONFIG.onlyNotifyBoardApprovals,
@@ -1748,6 +1751,20 @@ export function TelegramSettingsPage({ context }: PluginSettingsPageProps): Reac
                   </span>
                   <span style={{ color: "#6b7280", fontSize: 12, marginLeft: 22 }}>
                     Send Telegram notifications when approval requests are created.
+                  </span>
+                </label>
+                <label style={{ color: "#374151", display: "grid", gap: 3, fontSize: 13 }}>
+                  <span style={{ alignItems: "center", display: "flex", gap: 8 }}>
+                    <input
+                      checked={routingConfig.notifyOnPendingInteractions}
+                      disabled={routingLoading || routingSaving}
+                      onChange={(event) => updateRoutingField("notifyOnPendingInteractions", event.currentTarget.checked)}
+                      type="checkbox"
+                    />
+                    Pending human decisions
+                  </span>
+                  <span style={{ color: "#6b7280", fontSize: 12, marginLeft: 22 }}>
+                    Requires an explicit private supergroup approval route and HTTPS public URL. Sends one link-only notice per pending interaction; approvals still happen in Paperclip.
                   </span>
                 </label>
                 <label style={{ color: "#374151", display: "grid", gap: 3, fontSize: 13 }}>
