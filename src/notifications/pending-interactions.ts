@@ -1,5 +1,5 @@
 import type { PluginContext, PluginEvent } from "@paperclipai/plugin-sdk";
-import { sendMessage } from "../telegram-api.js";
+import { sendMessageWithOutcome } from "../telegram-api.js";
 import { createDispatcher, isRoute, type Route, type Notice } from "./review-notifications.js";
 
 type IssueRef = { id: string; companyId: string; identifier: string | null; hiddenAt?: unknown };
@@ -12,7 +12,7 @@ type Runtime = { companyId: string; token: string; publicUrl: string; config: {
   notifyOnPendingInteractions: boolean; approvalsChatId: string; approvalsTopicId: string;
 }};
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const activeStatuses = ["in_review", "blocked", "in_progress", "todo"] as const;
+const activeStatuses = ["in_review", "blocked", "in_progress", "todo", "backlog"] as const;
 const humanKinds = new Set(["request_confirmation", "request_checkbox_confirmation", "ask_user_questions", "request_item_verdicts"]);
 const PAGE_SIZE = 25;
 
@@ -66,7 +66,7 @@ export function createPendingInteractionNotifier(ctx: Pick<PluginContext, "issue
         return "not-attempted";
       }
       if (!latest || latest.key !== notice.key || runtime() !== current) return "not-attempted";
-      return sendMessage(ctx as PluginContext, current.token, notice.chatId, latest.text, {
+      return sendMessageWithOutcome(ctx as PluginContext, current.token, notice.chatId, latest.text, {
         messageThreadId: latest.topicId, inlineKeyboard: [[{ text: "Review in Paperclip", url: latest.link }]],
       });
     },

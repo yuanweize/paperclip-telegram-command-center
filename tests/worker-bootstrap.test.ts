@@ -517,11 +517,14 @@ describe("notification-only isolation", () => {
     const {ctx,registered}=makeCtx({companies:[{id:companyId}],configByCompany:{[companyId]:config},resolveSecret:async()=>"fixture-token"});
     vi.mocked(ctx.issues.get).mockResolvedValue({id:issueId,companyId,identifier:"TEST-1"} as any);
     vi.mocked(ctx.issues.listInteractions).mockResolvedValue([{id:"33333333-3333-4333-8333-333333333333",companyId,issueId,kind:"request_confirmation",status:"pending",effectiveResolverPolicy:"human_only"}] as any);
+    vi.mocked(ctx.http.fetch).mockResolvedValueOnce(new Response(JSON.stringify({ok:true,result:{message_id:1}})));
     await plugin.definition.setup(ctx);
     await plugin.definition.onConfigChanged!(config);
     await emit(registered,"issue.updated",{eventType:"issue.updated",companyId,entityId:issueId,payload:{}});
-    expect(sentMessages).toHaveLength(1);
-    expect(sentMessages[0]?.chatId).toBe(config.approvalsChatId);
+    expect(ctx.http.fetch).toHaveBeenCalledTimes(1);
+    const [url, options] = vi.mocked(ctx.http.fetch).mock.calls[0]!;
+    expect(url).toBe("https://api.telegram.org/botfixture-token/sendMessage");
+    expect(JSON.parse(String(options?.body))).toMatchObject({chat_id:config.approvalsChatId,message_thread_id:7});
     expect(ctx.state.set).toHaveBeenCalledWith(expect.objectContaining({namespace:"pending-interaction-notices"}),{phase:"published",messageId:1});
   });
   it("rejects mutually incompatible inbound config", async () => {

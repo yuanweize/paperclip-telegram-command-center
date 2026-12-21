@@ -90,9 +90,66 @@ describe("pending human interaction notifications", () => {
     await worker.onEvent({...event,companyId:secondId});
     expect(f.get).not.toHaveBeenCalled();
     await worker.scan();
-    expect(f.list).toHaveBeenCalledTimes(4);
+    expect(f.list).toHaveBeenCalledTimes(5);
     expect(f.fetch).toHaveBeenCalledTimes(1);
     expect(f.list).toHaveBeenCalledWith({companyId,status:"in_review",limit:25,offset:0});
+  });
+  it("discovers an existing pending interaction in backlog via scheduled reconciliation", async () => {
+    const f=fixture();
+    const backlog={...issue,status:"backlog"};
+    f.get.mockResolvedValue(backlog);
+    f.list.mockImplementation(async ({status})=>status === "backlog" ? [backlog] : []);
+    await createPendingInteractionNotifier(f.ctx,()=>rt).scan();
+    expect(f.list).toHaveBeenCalledWith({companyId,status:"backlog",limit:25,offset:0});
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect([...f.values.values()]).toEqual([{phase:"published",messageId:123}]);
+  });
+  it("retries explicit rate-limit rejection after cooldown and restart without duplicating successful delivery", async () => {
+    vi.useFakeTimers();
+    try {
+      const f=fixture();
+      const reject=()=>new Response(JSON.stringify({ok:false,error_code:429,parameters:{retry_after:180}}),{status:429});
+      f.fetch.mockImplementationOnce(async()=>reject());
+      const start=Date.now();
+      await createPendingInteractionNotifier(f.ctx,()=>rt).onEvent(event);
+      expect(f.fetch).toHaveBeenCalledTimes(1);
+      expect([...f.values.values()]).toEqual([{phase:"retryable",retryAt:start+180_000}]);
+      const restarted=createPendingInteractionNotifier(f.ctx,()=>rt);
+      await vi.advanceTimersByTimeAsync(179_999);
+      await restarted.scan();
+      expect(f.fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await restarted.scan();
+      await restarted.onEvent(event);
+      expect(f.fetch).toHaveBeenCalledTimes(2);
+      expect([...f.values.values()]).toEqual([{phase:"published",messageId:123}]);
+    } finally { vi.useRealTimers(); }
+  });
+  it("keeps explicitly rejected non-rate-limited sends retryable at the scheduled cadence", async () => {
+    vi.useFakeTimers();
+    try {
+      const f=fixture();
+      f.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ok:false,error_code:403}),{status:403}));
+      const worker=createPendingInteractionNotifier(f.ctx,()=>rt);
+      const start=Date.now();
+      await worker.onEvent(event);
+      await worker.onEvent(event);
+      expect(f.fetch).toHaveBeenCalledTimes(1);
+      expect([...f.values.values()]).toEqual([{phase:"retryable",retryAt:start+120_000}]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      await worker.scan();
+      expect(f.fetch).toHaveBeenCalledTimes(2);
+      expect([...f.values.values()]).toEqual([{phase:"published",messageId:123}]);
+    } finally { vi.useRealTimers(); }
+  });
+  it("holds a malformed success response instead of assuming Telegram rejected it", async () => {
+    const f=fixture();
+    f.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ok:true})));
+    const worker=createPendingInteractionNotifier(f.ctx,()=>rt);
+    await worker.onEvent(event);
+    await worker.scan();
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    expect([...f.values.values()]).toEqual([{phase:"uncertain"}]);
   });
   it("reconciles linked approval events, does not send payload arguments, and holds uncertain delivery", async () => {
     const f=fixture();
