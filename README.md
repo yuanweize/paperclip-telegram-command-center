@@ -8,6 +8,9 @@ An independent, unofficial Telegram command and notification extension for [Pape
 
 > **Beta / development preview.** Tested with Paperclip 2026.1202.0 SDK dependencies. Live-host acceptance is pending. Do not rely on this preview for unattended financial or legal approvals. The new review notification module is not wired to live events yet.
 
+<p align="center"><a href="docs/assets/integration-architecture.svg"><img src="docs/assets/integration-architecture.svg" width="100%" alt="Paperclip event notification and opt-in Telegram command architecture"></a></p>
+<p align="center"><sub>Source-derived preview architecture. Inbound commands and callbacks follow configured allowlists; live-host acceptance remains pending.</sub></p>
+
 ## Quick start
 
 Requirements: a running Paperclip instance with plugin support, Node.js 24 LTS (24.11 or newer), and a dedicated Telegram bot created using [BotFather](https://t.me/BotFather).
