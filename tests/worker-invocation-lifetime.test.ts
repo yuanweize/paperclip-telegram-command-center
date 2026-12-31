@@ -135,6 +135,13 @@ describe("polling invocation lifetime", () => {
       reply(heldDelivery!, companies.filter((c) => c.id === "company-b"));
       heldDelivery = undefined;
       await deliveryB;
+      // The response to a superseded runtime is not processed or acknowledged.
+      // Telegram redelivers the same update IDs on the new poll.
+      const staleStart = calls.length;
+      deliverUpdates(polls.shift()!, ["/connect Company B", "/status"], 222);
+      await vi.waitFor(() => expect(polls).toHaveLength(1));
+      expect(calls.slice(staleStart).some(c => c.method === "agents.list" || c.method === "issues.list" || c.method === "state.set")).toBe(false);
+      updateId -= 2;
       const afterB = calls.length;
       deliverUpdates(polls.shift()!, ["/connect Company B", "/status"], 222);
       await vi.waitFor(() => expect(polls).toHaveLength(1));

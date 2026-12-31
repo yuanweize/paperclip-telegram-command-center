@@ -128,6 +128,16 @@ describe("processTelegramUpdateBatch", () => {
     });
   });
 
+  it("stops a batch when live authorization changes without advancing the remaining offset", async () => {
+    let allowed=true;
+    const handleUpdate=vi.fn(async()=>{allowed=false;});
+    const persistOffset=vi.fn(async()=>undefined);
+    const next=await processTelegramUpdateBatch({updates:[{update_id:42},{update_id:43}],lastUpdateId:41,
+      canHandle:()=>allowed,handleUpdate,persistOffset,logger:{error:vi.fn()}});
+    expect(next).toBe(42);
+    expect(handleUpdate).toHaveBeenCalledTimes(1);
+    expect(persistOffset).toHaveBeenCalledTimes(1);
+  });
   it("persists each contiguous successfully handled update", async () => {
     const persistOffset = vi.fn(async () => undefined);
     const logger = { error: vi.fn() };

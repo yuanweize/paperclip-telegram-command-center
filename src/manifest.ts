@@ -4,6 +4,7 @@ import { PLUGIN_ID, PLUGIN_VERSION } from "./constants.js";
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
   apiVersion: 1,
+  minimumHostVersion: "2026.1207.0",
   version: PLUGIN_VERSION,
   displayName: "Telegram Command Center",
   description:
@@ -17,6 +18,7 @@ const manifest: PaperclipPluginManifestV1 = {
     "issues.create",
     "issues.update",
     "issue.comments.read",
+    "issue.interactions.read",
     "issue.comments.create",
     "agents.read",
     "agents.invoke",
@@ -45,6 +47,7 @@ const manifest: PaperclipPluginManifestV1 = {
     type: "object",
     additionalProperties: true,
     properties: {
+      notificationOnly: { type: "boolean", default: false, title: "Pending-decision notifications only" },
       // Secret refs accept BOTH shapes on purpose.
       //
       // Older hosts store a bare secret UUID string. Current hosts validate
@@ -79,6 +82,12 @@ const manifest: PaperclipPluginManifestV1 = {
     ],
   },
   jobs: [
+    {
+      jobKey: "check-pending-interactions",
+      displayName: "Check pending human decisions",
+      description: "Reconcile missed interaction notifications in the configured company.",
+      schedule: "*/2 * * * *",
+    },
     {
       jobKey: "telegram-daily-digest",
       displayName: "Telegram Digest",

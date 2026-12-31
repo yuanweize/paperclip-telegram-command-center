@@ -73,6 +73,7 @@ export async function handleTelegramUpdateThenPersistOffset(options: {
 
 export async function processTelegramUpdateBatch<TUpdate extends { update_id: number }>(options: {
   updates: TUpdate[];
+  canHandle?: () => boolean;
   lastUpdateId: number;
   handleUpdate: (update: TUpdate) => Promise<void>;
   persistOffset: (updateId: number) => Promise<void>;
@@ -82,6 +83,7 @@ export async function processTelegramUpdateBatch<TUpdate extends { update_id: nu
   let lastUpdateId = options.lastUpdateId;
 
   for (const update of updates) {
+    if (options.canHandle && !options.canHandle()) break;
     const nextUpdateId = await handleTelegramUpdateThenPersistOffset({
       updateId: update.update_id,
       lastUpdateId,

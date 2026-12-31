@@ -19,6 +19,8 @@ export type SendMessageOptions = {
   disableNotification?: boolean;
 };
 
+type SendOutcome = number | null | { retryAfterMs: number };
+
 export async function sendMessage(
   ctx: PluginContext,
   token: string,
@@ -26,6 +28,40 @@ export async function sendMessage(
   text: string,
   options: SendMessageOptions = {},
 ): Promise<number | null> {
+  const outcome = await sendMessageOutcome(ctx, token, chatId, text, options, true);
+  return typeof outcome === "number" ? outcome : null;
+}
+
+// Durable notifications retry on a subsequent reconciliation, not while holding
+// the worker's dispatch queue. A null result never proves non-delivery.
+export function sendMessageWithOutcome(
+  ctx: PluginContext,
+  token: string,
+  chatId: string,
+  text: string,
+  options: SendMessageOptions = {},
+): Promise<SendOutcome> {
+  return sendMessageOutcome(ctx, token, chatId, text, options, false);
+}
+
+async function sendMessageOutcome(
+  ctx: PluginContext,
+  token: string,
+  chatId: string,
+  text: string,
+  options: SendMessageOptions,
+  retryLocally: boolean,
+): Promise<SendOutcome> {
+  // Metrics are observational; an unavailable metrics service must not
+  // turn a confirmed Telegram delivery into an ambiguous result or
+  // hold the serial notification dispatch queue.
+  const recordMetric = async (name: string) => {
+    try { await ctx.metrics.write(name, 1); }
+    catch {
+      // Logging is observational too; avoid rejecting this background task.
+      try { ctx.logger.warn("Telegram send metric unavailable"); } catch { /* no-op */ }
+    }
+  };
   const body: Record<string, unknown> = {
     chat_id: chatId,
     text,
@@ -57,33 +93,40 @@ export async function sendMessage(
         parameters?: { retry_after?: number };
       };
 
-      if (!data.ok) {
-        if (data.parameters?.retry_after && attempt < 2) {
-          const wait = data.parameters.retry_after * 1000;
-          ctx.logger.warn("Telegram rate limited, retrying", { retryAfter: data.parameters.retry_after, attempt });
+      if (data.ok === false) {
+        const retryAfter = data.parameters?.retry_after ?? 0;
+        const wait = Number.isSafeInteger(retryAfter) && retryAfter > 0 && retryAfter <= 2_147_483
+          ? retryAfter * 1000 : 0;
+        if (retryLocally && wait > 0 && attempt < 2) {
+          ctx.logger.warn("Telegram rate limited, retrying", { retryAfter, attempt });
           await new Promise((r) => setTimeout(r, wait));
           continue;
         }
 
-        if (options.parseMode === "MarkdownV2") {
+        if (retryLocally && options.parseMode === "MarkdownV2") {
           ctx.logger.warn("MarkdownV2 send failed, retrying as plain text", {
             error: data.description,
           });
-          return sendMessage(ctx, token, chatId, stripMarkdown(text), {
+          return sendMessageOutcome(ctx, token, chatId, stripMarkdown(text), {
             ...options,
             parseMode: undefined,
-          });
+          }, true);
         }
         ctx.logger.error("Telegram sendMessage failed", { error: data.description });
-        await ctx.metrics.write(METRIC_NAMES.failed, 1);
-        return null;
+        void recordMetric(METRIC_NAMES.failed);
+        return { retryAfterMs: wait };
       }
 
-      await ctx.metrics.write(METRIC_NAMES.sent, 1);
-      return data.result?.message_id ?? null;
+      const messageId = data.result?.message_id;
+      if (data.ok !== true || typeof messageId !== "number" || !Number.isSafeInteger(messageId) || messageId <= 0) {
+        void recordMetric(METRIC_NAMES.failed);
+        return null;
+      }
+      void recordMetric(METRIC_NAMES.sent);
+      return messageId;
     } catch (err) {
       ctx.logger.error("Telegram API error", { error: String(err) });
-      await ctx.metrics.write(METRIC_NAMES.failed, 1);
+      void recordMetric(METRIC_NAMES.failed);
       return null;
     }
   }
