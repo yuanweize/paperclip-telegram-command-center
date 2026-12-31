@@ -53,10 +53,14 @@ async function sendMessageOutcome(
   retryLocally: boolean,
 ): Promise<SendOutcome> {
   // Metrics are observational; an unavailable metrics service must not
-  // turn a confirmed Telegram delivery into an ambiguous result.
+  // turn a confirmed Telegram delivery into an ambiguous result or
+  // hold the serial notification dispatch queue.
   const recordMetric = async (name: string) => {
     try { await ctx.metrics.write(name, 1); }
-    catch { ctx.logger.warn("Telegram send metric unavailable"); }
+    catch {
+      // Logging is observational too; avoid rejecting this background task.
+      try { ctx.logger.warn("Telegram send metric unavailable"); } catch { /* no-op */ }
+    }
   };
   const body: Record<string, unknown> = {
     chat_id: chatId,
@@ -109,20 +113,20 @@ async function sendMessageOutcome(
           }, true);
         }
         ctx.logger.error("Telegram sendMessage failed", { error: data.description });
-        await recordMetric(METRIC_NAMES.failed);
+        void recordMetric(METRIC_NAMES.failed);
         return { retryAfterMs: wait };
       }
 
       const messageId = data.result?.message_id;
       if (data.ok !== true || typeof messageId !== "number" || !Number.isSafeInteger(messageId) || messageId <= 0) {
-        await recordMetric(METRIC_NAMES.failed);
+        void recordMetric(METRIC_NAMES.failed);
         return null;
       }
-      await recordMetric(METRIC_NAMES.sent);
+      void recordMetric(METRIC_NAMES.sent);
       return messageId;
     } catch (err) {
       ctx.logger.error("Telegram API error", { error: String(err) });
-      await recordMetric(METRIC_NAMES.failed);
+      void recordMetric(METRIC_NAMES.failed);
       return null;
     }
   }

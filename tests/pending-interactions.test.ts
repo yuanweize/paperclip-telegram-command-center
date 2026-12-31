@@ -84,6 +84,27 @@ describe("pending human interaction notifications", () => {
     expect(f.fetch).toHaveBeenCalledTimes(1);
     expect([...f.values.values()]).toEqual([{phase:"published",messageId:123}]);
   });
+  it("publishes and continues the notification queue when a metric RPC stalls", async () => {
+    const f=fixture();
+    let finishMetric!: () => void;
+    const metric = new Promise<void>(resolve => { finishMetric = resolve; });
+    vi.mocked(f.ctx.metrics.write).mockReturnValue(metric);
+    f.setInteractions([first,second]);
+    const worker=createPendingInteractionNotifier(f.ctx,()=>rt);
+    let timer: ReturnType<typeof setTimeout>;
+    try {
+      const result = await Promise.race([
+        worker.onEvent(event).then(() => "done"),
+        new Promise(resolve => { timer = setTimeout(() => resolve("blocked"), 1000); }),
+      ]);
+      expect(result).toBe("done");
+      expect(f.fetch).toHaveBeenCalledTimes(2);
+      expect([...f.values.values()]).toEqual([{phase:"published",messageId:123},{phase:"published",messageId:123}]);
+    } finally {
+      clearTimeout(timer!);
+      finishMetric();
+    }
+  });
   it("reconciles existing requests with a bounded company scan and ignores foreign events", async () => {
     const f=fixture();
     const worker=createPendingInteractionNotifier(f.ctx,()=>rt);

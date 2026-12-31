@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import type { PluginContext } from "@paperclipai/plugin-sdk";
-import { escapeMarkdownV2, truncateAtWord, answerCallbackQuery } from "../src/telegram-api.js";
+import { escapeMarkdownV2, truncateAtWord, answerCallbackQuery, sendMessageWithOutcome } from "../src/telegram-api.js";
 
 describe("escapeMarkdownV2", () => {
   it("escapes underscores", () => {
@@ -144,5 +144,37 @@ describe("answerCallbackQuery", () => {
       "Telegram answerCallbackQuery rejected",
       expect.objectContaining({ callbackQueryId: "cbq-1", error_code: 400, description: "query is too old" }),
     );
+  });
+});
+
+describe("sendMessageWithOutcome", () => {
+  it.each([
+    { response: { ok: true, result: { message_id: 123 } }, outcome: 123 },
+    { response: { ok: false, parameters: { retry_after: 180 } }, outcome: { retryAfterMs: 180_000 } },
+    { response: { ok: true }, outcome: null },
+    { response: null, outcome: null },
+  ])("returns $outcome without waiting for stalled metric writes", async ({ response, outcome }) => {
+    let finishMetric!: () => void;
+    const metric = new Promise<void>(resolve => { finishMetric = resolve; });
+    const ctx = {
+      http: { fetch: vi.fn(async () => {
+        if (response === null) throw new Error("transport failure");
+        return { json: async () => response };
+      }) },
+      logger: { warn: vi.fn(), error: vi.fn() },
+      metrics: { write: vi.fn(() => metric) },
+    } as unknown as PluginContext;
+    let timer: ReturnType<typeof setTimeout>;
+    try {
+      const result = await Promise.race([
+        sendMessageWithOutcome(ctx, "fixture", "123", "test"),
+        new Promise(resolve => { timer = setTimeout(() => resolve("blocked-by-metric"), 1000); }),
+      ]);
+      expect(result).toEqual(outcome);
+      expect(ctx.metrics.write).toHaveBeenCalledTimes(1);
+    } finally {
+      clearTimeout(timer!);
+      finishMetric();
+    }
   });
 });
